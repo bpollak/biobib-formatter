@@ -15,7 +15,7 @@
     "test:release": "node -e \"require('node:fs').rmSync('.next', { recursive: true, force: true })\" && npm run test:job-routes && npm run test:source-coverage && npm run test:docx-quality && npm run typecheck && npm run lint && npm run build",
     "test:release:live": "tsx scripts/release-regression.ts",
     "test:job-routes": "node --test scripts/job-routes-test.mjs",
-    "test:source-coverage": "tsx --test scripts/source-coverage-test.ts"
+    "test:source-coverage": "tsx --test scripts/source-coverage-test.ts scripts/release-checks-test.ts"
   },
   "dependencies": {
     "@emotion/cache": "^11.14.0",

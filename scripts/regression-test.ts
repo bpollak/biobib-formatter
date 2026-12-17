@@ -4,8 +4,8 @@
  * Mirrors the browser flow:
  *   1. Upload the .docx CV directly to Vercel Blob via server-side put()
  *      (requires BLOB_READ_WRITE_TOKEN).
- *   2. POST { blobUrl, fileName } to /api/upload → expect { jobId } in <2s.
- *   3. Poll /api/status/<jobId> every 3s up to 12 minutes until terminal.
+ *   2. POST { blobUrl, fileName } to /api/upload → expect { jobId } in <5s.
+ *   3. Poll /api/status/<jobId> every 3s until terminal or the shared job deadline.
  *   4. Download /api/download/<jobId> and verify the .docx zip signature.
  *
  * Usage:
@@ -25,7 +25,10 @@ import { basename, extname, join, resolve } from 'node:path';
 import { put } from '@vercel/blob';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
-import { sourceIdentifierChecks } from './source-acceptance';
+import { passChecks } from './pass-checks';
+import { POLL_TIMEOUT_MS } from '../lib/jobs/deadlines';
+import type { SliceKey } from '../lib/pipeline/slices';
+import { renderedCitationCheck, renderedIdentifierChecks, sourceIdentifierChecks } from './source-acceptance';
 import { inspectTableValues } from './docx-table-checks';
 import { MAX_FILE_SIZE_BYTES } from '../lib/constants';
 import {
@@ -52,32 +55,7 @@ const record = (name: string, pass: boolean, detail?: string) => {
 };
 
 const POLL_INTERVAL_MS = 3000;
-const POLL_TIMEOUT_MS = 12 * 60 * 1000;
 
-type SliceKey =
-  | 'meta_and_I'
-  | 'II_service_pre_2010'
-  | 'II_service_2011_2020'
-  | 'II_service_post_2020'
-  | 'II_memberships_awards'
-  | 'II_teaching'
-  | 'II_grants'
-  | 'II_external'
-  | 'II_presentations_pre_2000'
-  | 'II_presentations_2000_2010'
-  | 'II_presentations_2011_2020'
-  | 'II_presentations_post_2020'
-  | 'II_diversity_other'
-  | 'III_journals_pre_2000'
-  | 'III_journals_2000_2010'
-  | 'III_journals_late'
-  | 'III_other_a'
-  | 'III_other_proc'
-  | 'III_abstracts_pre_2000'
-  | 'III_abstracts_2000_2010'
-  | 'III_abstracts_2011_2020'
-  | 'III_abstracts_post_2020'
-  | 'III_popular_products';
 type SliceState = 'pending' | 'done' | 'failed';
 
 interface StatusResponse {
@@ -91,6 +69,7 @@ interface StatusResponse {
   };
   error?: string;
   startedAt: number;
+  aiModel?: string;
 }
 
 interface PipelineRun {
@@ -124,222 +103,35 @@ async function main() {
   // 1. File checks
   const info = await stat(absPath);
   const sizeMb = info.size / 1024 / 1024;
-  record('CV file exists and is .docx', absPath.endsWith('.docx') && info.isFile(), `${sizeMb.toFixed(2)} MB`);
+  const validFile = absPath.toLowerCase().endsWith('.docx') && info.isFile();
+  record('CV file exists and is .docx', validFile, `${sizeMb.toFixed(2)} MB`);
   record(`CV under app size limit (${MAX_FILE_SIZE_BYTES / 1024 / 1024} MB)`, info.size <= MAX_FILE_SIZE_BYTES);
+  if (!validFile || info.size > MAX_FILE_SIZE_BYTES) return finish();
 
-  // 2. Upload to Vercel Blob (simulating the browser client-direct upload)
   const fileBytes = await readFile(absPath);
-  let blobUrl: string;
-  try {
-    const blob = await put(basename(absPath), fileBytes, {
-      access: 'public',
-      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      addRandomSuffix: true,
-    });
-    blobUrl = blob.url;
-    record('Uploaded CV to Vercel Blob', true, blobUrl);
-  } catch (e) {
-    record('Uploaded CV to Vercel Blob', false, (e as Error).message);
-    finish();
-    return;
+  const sourceText = (await mammoth.extractRawText({ buffer: fileBytes })).value;
+  const run = { baseUrl, sourceText, profile, reviewPeriodStart, roundtrip };
+  const firstPass = await runPipelinePass(fileBytes, basename(absPath), run, 'First pass');
+  if (roundtrip && firstPass) {
+    await runRoundtripVerification(absPath, run, firstPass);
   }
-
-  // 3. POST /api/upload — should return jobId quickly
-  const tUpload = Date.now();
-  let upRes: Response;
-  try {
-    upRes = await fetch(`${baseUrl}/api/upload`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        blobUrl,
-        fileName: basename(absPath),
-        ...(reviewPeriodStart ? { reviewPeriodStart } : {}),
-      }),
-    });
-  } catch (e) {
-    record('POST /api/upload reached server', false, `fetch threw: ${(e as Error).message}`);
-    finish();
-    return;
-  }
-  const uploadElapsed = ((Date.now() - tUpload) / 1000);
-  record('POST /api/upload reached server', true, `${upRes.status} in ${uploadElapsed.toFixed(2)}s`);
-  record('Upload response is fast (<5s) — dispatcher only, no AI', uploadElapsed < 5);
-
-  const upBody = (await upRes.json()) as { jobId?: string; error?: string };
-  if (!upRes.ok || !upBody.jobId) {
-    record('Response has jobId', false, upBody.error ?? '(no error field)');
-    finish();
-    return;
-  }
-  record('Response has jobId', true, upBody.jobId);
-  const jobId = upBody.jobId;
-
-  // 4. Poll /api/status until terminal
-  console.log('\nPolling /api/status...');
-  const tPoll = Date.now();
-  let lastStatus: StatusResponse | null = null;
-  const printedSliceTransitions = new Set<string>();
-
-  while (Date.now() - tPoll < POLL_TIMEOUT_MS) {
-    await sleep(POLL_INTERVAL_MS);
-    const r = await fetch(`${baseUrl}/api/status/${jobId}`, { cache: 'no-store' });
-    if (!r.ok) {
-      record('Status endpoint reachable', false, `status ${r.status}`);
-      finish();
-      return;
-    }
-    const s = (await r.json()) as StatusResponse;
-    lastStatus = s;
-
-    for (const [k, st] of Object.entries(s.slices)) {
-      const key = `${k}:${st}`;
-      if (st !== 'pending' && !printedSliceTransitions.has(key)) {
-        printedSliceTransitions.add(key);
-        const elapsed = ((Date.now() - tPoll) / 1000).toFixed(1);
-        console.log(`       [${elapsed}s] slice "${k}" → ${st}`);
-      }
-    }
-
-    if (s.state !== 'pending' && s.state !== 'merging') break;
-  }
-
-  if (!lastStatus) {
-    record('Reached terminal status', false, 'no status received');
-    finish();
-    return;
-  }
-
-  const pollElapsed = ((Date.now() - tPoll) / 1000);
-  record('Reached terminal status', lastStatus.state !== 'pending' && lastStatus.state !== 'merging',
-    `state=${lastStatus.state} in ${pollElapsed.toFixed(1)}s`);
-
-  record('Job completed without total failure', lastStatus.state !== 'failed',
-    lastStatus.state === 'failed' ? lastStatus.error ?? '(no error message)' : '');
-  if (roundtrip) {
-    record(
-      'Roundtrip first pass completed every extraction slice',
-      lastStatus.state === 'complete',
-      `state=${lastStatus.state}`,
-    );
-  }
-
-  if (lastStatus.state === 'failed') {
-    finish();
-    return;
-  }
-
-  record('Response has result.sections', !!lastStatus.result?.sections);
-  record('Response has result.gaps array', Array.isArray(lastStatus.result?.gaps));
-  if (reviewPeriodStart) {
-    record(
-      'Structured result retains the exact review-period start date',
-      lastStatus.result?.metadata?.reviewPeriodStart === reviewPeriodStart,
-      String(lastStatus.result?.metadata?.reviewPeriodStart ?? 'missing'),
-    );
-  }
-  if (profile && lastStatus.result?.sections) {
-    recordProfileChecks(profile, lastStatus.result.sections, lastStatus.result.metadata, 'First pass');
-  }
-
-  const sec = lastStatus.result?.sections ?? {};
-  for (const check of sourceIdentifierChecks((await mammoth.extractRawText({ buffer: fileBytes })).value, sec, profile)) {
-    record(`First pass: ${check.name}`, check.pass, check.detail);
-  }
-  const emp = (sec.employment as unknown[] | undefined)?.length ?? 0;
-  const edu = (sec.education as unknown[] | undefined)?.length ?? 0;
-  const pubs = (sec.peerReviewedJournals as unknown[] | undefined)?.length ?? 0;
-  const otherPubs =
-    ((sec.reviewAndInvited as unknown[] | undefined)?.length ?? 0) +
-    ((sec.books as unknown[] | undefined)?.length ?? 0) +
-    ((sec.chapters as unknown[] | undefined)?.length ?? 0) +
-    ((sec.refereedProceedings as unknown[] | undefined)?.length ?? 0) +
-    ((sec.otherArticles as unknown[] | undefined)?.length ?? 0) +
-    ((sec.otherProceedings as unknown[] | undefined)?.length ?? 0) +
-    ((sec.abstracts as unknown[] | undefined)?.length ?? 0) +
-    ((sec.popularWorks as unknown[] | undefined)?.length ?? 0) +
-    ((sec.additionalProducts as unknown[] | undefined)?.length ?? 0) +
-    ((sec.theses as unknown[] | undefined)?.length ?? 0) +
-    ((sec.patents as unknown[] | undefined)?.length ?? 0);
-  const sectionII =
-    ((sec.universityService as unknown[] | undefined)?.length ?? 0) +
-    ((sec.memberships as unknown[] | undefined)?.length ?? 0) +
-    ((sec.awards as unknown[] | undefined)?.length ?? 0) +
-    ((sec.grants as unknown[] | undefined)?.length ?? 0) +
-    ((sec.teaching as unknown[] | undefined)?.length ?? 0) +
-    ((sec.studentInstructionalActivities as unknown[] | undefined)?.length ?? 0) +
-    ((sec.studentInstructionalGroups as unknown[] | undefined)?.length ?? 0) +
-    ((sec.externalProfessionalActivities as unknown[] | undefined)?.length ?? 0) +
-    ((sec.presentations as unknown[] | undefined)?.length ?? 0);
-
-  record('Employment entries extracted', emp > 0, `${emp} entries`);
-  record('Education entries extracted', edu > 0, `${edu} entries`);
-  record('Peer-reviewed publications extracted', pubs > 0, `${pubs} entries`);
-  record('Section II content extracted', sectionII > 0, `${sectionII} entries`);
-  record('Section III non-journal publications extracted', otherPubs > 0, `${otherPubs} entries`);
-
-  // 5. Download
-  const dl = await fetch(`${baseUrl}/api/download/${jobId}`);
-  record('Download endpoint returns 2xx', dl.ok, `status ${dl.status}`);
-  let firstPassOutput: Buffer | undefined;
-  if (dl.ok) {
-    const buf = Buffer.from(await dl.arrayBuffer());
-    const isDocx = buf.slice(0, 2).toString('hex') === '504b';
-    record('Downloaded file is a valid .docx (zip signature)', isDocx, `${buf.length} bytes`);
-    if (isDocx) {
-      firstPassOutput = buf;
-      const outputText = await docxText(buf);
-      record('Generated DOCX does not expose source-number metadata', !/\bsource\s+no\.?\b/i.test(outputText));
-      record('Generated DOCX does not expose BioBib section metadata', !/\bBioBib section:/i.test(outputText));
-      record('Generated DOCX does not expose review-material metadata', !/\breview material:/i.test(outputText));
-      record('Generated DOCX does not render duplicate article labels', !/\bARTICLE\s+ARTICLE\b/i.test(outputText));
-      await recordTableValues(buf, 'Generated DOCX');
-      if (reviewPeriodStart) {
-        record(
-          'Generated DOCX displays the exact review-period start date',
-          outputText.includes(`New since last review date: ${reviewPeriodStart}`),
-        );
-      }
-    }
-  }
-
-  if (
-    roundtrip &&
-    lastStatus.state === 'complete' &&
-    firstPassOutput &&
-    lastStatus.result?.sections
-  ) {
-    await runRoundtripVerification({
-      baseUrl,
-      sourcePath: absPath,
-      profile,
-      reviewPeriodStart,
-      firstPass: {
-        jobId,
-        status: lastStatus,
-        output: firstPassOutput,
-      },
-    });
-  } else if (roundtrip && lastStatus.state === 'complete') {
-    record('Roundtrip verification could start', false, 'first-pass output or sections missing');
-  }
-
   finish();
 }
 
-async function runRoundtripVerification({
-  baseUrl,
-  sourcePath,
-  profile,
-  reviewPeriodStart,
-  firstPass,
-}: {
+interface RunOptions {
   baseUrl: string;
-  sourcePath: string;
+  sourceText: string;
   profile?: RegressionProfileName;
   reviewPeriodStart?: string;
-  firstPass: PipelineRun;
-}): Promise<void> {
+  roundtrip: boolean;
+}
+
+async function runRoundtripVerification(
+  sourcePath: string,
+  run: RunOptions,
+  firstPass: PipelineRun,
+): Promise<void> {
+  const { baseUrl } = run;
   console.log('\nRoundtrip verification: submitting the generated DOCX again...');
   const sourceStem = basename(sourcePath, extname(sourcePath));
   const artifactDir = await mkdtemp(join(tmpdir(), 'biobib-roundtrip-'));
@@ -349,7 +141,7 @@ async function runRoundtripVerification({
   const secondPass = await runPipelinePass(
     firstPass.output,
     `${sourceStem}-first-pass.docx`,
-    baseUrl,
+    run,
     'Second pass',
   );
   if (!secondPass) return;
@@ -365,25 +157,6 @@ async function runRoundtripVerification({
   const secondCounts = sectionCounts(secondSections);
   const firstResult = firstPass.status.result;
   const secondResult = secondPass.status.result;
-  for (const check of sourceIdentifierChecks((await mammoth.extractRawText({ buffer: await readFile(sourcePath) })).value, secondSections, profile)) {
-    record(`Second pass: ${check.name}`, check.pass, check.detail);
-  }
-  if (profile) {
-    recordProfileChecks(profile, secondSections, secondResult?.metadata, 'Second pass');
-  }
-  if (reviewPeriodStart) {
-    record(
-      'Second pass retains the exact review-period start date',
-      secondResult?.metadata?.reviewPeriodStart === reviewPeriodStart,
-      String(secondResult?.metadata?.reviewPeriodStart ?? 'missing'),
-    );
-    const secondOutputText = await docxText(secondPass.output);
-    record(
-      'Second-pass DOCX displays the exact review-period start date',
-      secondOutputText.includes(`New since last review date: ${reviewPeriodStart}`),
-    );
-  }
-
   record(
     'First pass has no high-confidence cross-section or publication duplicates',
     firstDuplicates.length === 0,
@@ -527,9 +300,11 @@ function sortObjectKeys(value: unknown): unknown {
 async function runPipelinePass(
   fileBytes: Buffer,
   fileName: string,
-  baseUrl: string,
-  label: string,
+  run: RunOptions,
+  label: 'First pass' | 'Second pass',
 ): Promise<PipelineRun | null> {
+  const { baseUrl, profile, reviewPeriodStart, sourceText } = run;
+  const first = label === 'First pass';
   let blobUrl: string;
   try {
     const blob = await put(fileName, fileBytes, {
@@ -538,9 +313,9 @@ async function runPipelinePass(
       addRandomSuffix: true,
     });
     blobUrl = blob.url;
-    record(`${label}: uploaded generated DOCX`, true, blobUrl);
+    record(`${label}: uploaded DOCX`, true);
   } catch (error) {
-    record(`${label}: uploaded generated DOCX`, false, (error as Error).message);
+    record(`${label}: uploaded DOCX`, false, (error as Error).message);
     return null;
   }
 
@@ -548,7 +323,8 @@ async function runPipelinePass(
   const uploadResponse = await fetch(`${baseUrl}/api/upload`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ blobUrl, fileName }),
+    // The second pass must recover the date from the document on its own.
+    body: JSON.stringify({ blobUrl, fileName, ...(first && reviewPeriodStart ? { reviewPeriodStart } : {}) }),
   });
   const uploadSeconds = (Date.now() - uploadStartedAt) / 1000;
   record(`${label}: upload dispatcher reached`, uploadResponse.ok, `status ${uploadResponse.status}`);
@@ -570,15 +346,25 @@ async function runPipelinePass(
     status.state === 'failed' ? status.error ?? '(no error message)' : status.state,
   );
   if (status.state === 'failed') return null;
-  record(
-    `${label}: every extraction slice completed`,
-    status.state === 'complete',
-    `state=${status.state}`,
-  );
+  const mode = first ? 'extraction' : 'snapshot';
+  for (const check of passChecks(status, run.roundtrip ? mode : undefined)) {
+    record(`${label}: ${check.name}`, check.pass, check.detail);
+  }
   if (status.state !== 'complete') return null;
-  record(`${label}: response has result.sections`, !!status.result?.sections);
-  record(`${label}: response has result.gaps array`, Array.isArray(status.result?.gaps));
-  recordSectionPresence(status.result?.sections ?? {}, label);
+  const result = status.result;
+  record(`${label}: response has result.sections`, !!result?.sections);
+  record(`${label}: response has result.gaps array`, Array.isArray(result?.gaps));
+  if (!result?.sections) return null;
+  recordSectionPresence(result.sections, label);
+  if (profile) recordProfileChecks(profile, result.sections, result.metadata, label);
+  for (const check of sourceIdentifierChecks(sourceText, result.sections, profile)) {
+    record(`${label}: ${check.name}`, check.pass, check.detail);
+  }
+  if (reviewPeriodStart) {
+    record(`${label}: structured result retains the exact review-period start date`,
+      result.metadata?.reviewPeriodStart === reviewPeriodStart,
+      String(result.metadata?.reviewPeriodStart ?? 'missing'));
+  }
 
   const download = await fetch(`${baseUrl}/api/download/${jobId}`);
   record(`${label}: download endpoint returns 2xx`, download.ok, `status ${download.status}`);
@@ -588,7 +374,7 @@ async function runPipelinePass(
   const isDocx = output.slice(0, 2).toString('hex') === '504b';
   record(`${label}: downloaded file is a valid DOCX`, isDocx, `${output.length} bytes`);
   if (!isDocx) return null;
-  await recordDocxChecks(output, label);
+  await recordDocxChecks(output, label, run, result.sections);
   return { jobId, status, output };
 }
 
@@ -610,7 +396,7 @@ async function pollForTerminalStatus(
     }
     const status = (await response.json()) as StatusResponse;
     lastStatus = status;
-    for (const [slice, state] of Object.entries(status.slices)) {
+    for (const [slice, state] of Object.entries(status.slices ?? {})) {
       const transition = `${slice}:${state}`;
       if (state !== 'pending' && !printedTransitions.has(transition)) {
         printedTransitions.add(transition);
@@ -642,8 +428,18 @@ function recordSectionPresence(sections: Record<string, unknown[]>, label: strin
   record(`${label}: Section III non-journal publications extracted`, counts.otherPublications > 0, `${counts.otherPublications} entries`);
 }
 
-async function recordDocxChecks(buffer: Buffer, label: string): Promise<void> {
+async function recordDocxChecks(
+  buffer: Buffer, label: string, run: RunOptions, sections: Record<string, unknown[]>,
+): Promise<void> {
   const outputText = await docxText(buffer);
+  const citationCheck = renderedCitationCheck(sections, outputText);
+  for (const check of [citationCheck, ...renderedIdentifierChecks(run.sourceText, outputText)]) {
+    record(`${label} DOCX: ${check.name}`, check.pass, check.detail);
+  }
+  if (run.reviewPeriodStart) {
+    record(`${label}: DOCX displays the exact review-period start date`,
+      outputText.includes(`New since last review date: ${run.reviewPeriodStart}`));
+  }
   record(`${label}: DOCX does not expose source-number metadata`, !/\bsource\s+no\.?\b/i.test(outputText));
   record(`${label}: DOCX does not expose BioBib section metadata`, !/\bBioBib section:/i.test(outputText));
   record(`${label}: DOCX does not expose review-material metadata`, !/\breview material:/i.test(outputText));

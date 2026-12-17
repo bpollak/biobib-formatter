@@ -21,7 +21,8 @@ import ArticleIcon from '@mui/icons-material/Article';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import { upload } from '@vercel/blob/client';
 import { ConversionResult } from '@/lib/types';
-import { ACCEPTED_MIME_TYPES } from '@/lib/constants';
+import { buildSectionSummary } from '@/lib/section-summary';
+import { ACCEPTED_MIME_TYPES, MAX_FILE_SIZE_MB } from '@/lib/constants';
 import { SLICE_KEYS, SLICE_LABELS, type SliceKey } from '@/lib/pipeline/slices';
 
 type AppState = 'idle' | 'uploading' | 'processing' | 'complete' | 'error';
@@ -421,6 +422,7 @@ export default function HomePage() {
     setSlices(initialSlices());
   };
 
+  const coverage = resultState?.result.metadata.extractionCoverage;
   const sectionSummary = resultState ? buildSectionSummary(resultState.result) : null;
   const completedSlices = SLICE_KEYS.filter((k) => slices[k] === 'done').length;
   const failedSlices = SLICE_KEYS.filter((k) => slices[k] === 'failed').length;
@@ -455,7 +457,7 @@ export default function HomePage() {
           </Typography>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
             <Chip icon={<DescriptionIcon />} label=".docx input" size="small" />
-            <Chip icon={<TaskAltIcon />} label="20 review parts" color="primary" size="small" />
+            <Chip icon={<TaskAltIcon />} label={`${SLICE_KEYS.length} review tasks`} color="primary" size="small" />
             <Chip icon={<ArticleIcon />} label="BioBib .docx output" color="success" size="small" />
           </Box>
         </Box>
@@ -539,8 +541,8 @@ export default function HomePage() {
             </Select>
           </FormControl>
           <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 560 }}>
-            Limits Section II content (service, grants, presentations, and other activities) to the
-            selected period. Employment, education, and the bibliography always include all years.
+            Applies to Section II activities such as service, grants, and presentations. Teaching and
+            mentoring, employment, education, and the bibliography include all years.
           </Typography>
         </Box>
         <Paper
@@ -582,7 +584,7 @@ export default function HomePage() {
               Drop your CV here
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              or browse for a Word document. Accepted format: .docx
+              Choose a Word document (.docx) up to {MAX_FILE_SIZE_MB} MB.
             </Typography>
             <Box
               onClick={(e) => e.stopPropagation()}
@@ -596,7 +598,7 @@ export default function HomePage() {
                 onChange={(e) => setReviewPeriodStart(e.target.value)}
                 fullWidth
                 slotProps={{ inputLabel: { shrink: true } }}
-                helperText="Optional. Used to mark and separate new dated records."
+                helperText="Optional. Marks records dated on or after this date. This date does not filter entries."
               />
             </Box>
             <input id="file-input" type="file" accept=".docx" hidden onChange={onFileChange} />
@@ -652,8 +654,8 @@ export default function HomePage() {
               }
             >
               {resumedJob
-                ? `Resumed ${activeJob.fileName}. The recovery link in the address bar can reopen this job.`
-                : `Saved ${activeJob.fileName}. The recovery link in the address bar can reopen this job if the page is refreshed or closed.`}
+                ? `Resumed ${activeJob.fileName}. Keep the recovery link private. Anyone with it can open this job.`
+                : `Saved ${activeJob.fileName}. Keep the link private. Anyone with it can reopen this job and download the draft when ready.`}
             </Alert>
           )}
           <LinearProgress
@@ -700,19 +702,20 @@ export default function HomePage() {
         <Box>
           {resultState.partial && (
             <Alert severity="warning" sx={{ mb: 2 }}>
-              Some sections failed to convert; the BioBib has placeholders for those. You can still download and edit it.
+              Some sections failed to convert. Compare the draft with your CV and add missing entries in Word.
             </Alert>
           )}
 
           <Paper sx={{ p: { xs: 3, sm: 4 }, mb: 3, bgcolor: 'primary.main', color: 'white' }}>
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
               <Box>
-                <Typography variant="h5" fontWeight={700}>BioBib draft is ready</Typography>
+                <Typography variant="h5" fontWeight={700}>{resultState.partial ? 'Partial BioBib draft is ready' : 'BioBib draft is ready'}</Typography>
                 <Typography variant="body2" sx={{ opacity: 0.85 }}>
-                  {sectionSummary.autoFilled} sections completed automatically · {sectionSummary.gaps.required} required gaps
+                  {sectionSummary.populated} of {sectionSummary.sections.length} categories with entries ·{' '}
+                  {sectionSummary.gaps.required} required {sectionSummary.gaps.required === 1 ? 'item' : 'items'} to review
                 </Typography>
                 <Typography variant="body2" sx={{ opacity: 0.85, mt: 0.5 }}>
-                  This result remains recoverable from this browser until you start over.
+                  Keep the recovery link private. Anyone with the link can access your draft.
                 </Typography>
                 {resultState.result.metadata.reviewPeriodStart && (
                   <Typography variant="body2" sx={{ opacity: 0.85, mt: 0.5 }}>
@@ -741,22 +744,21 @@ export default function HomePage() {
           >
             <Paper variant="outlined" sx={{ p: 3 }}>
               <Typography variant="h6" gutterBottom fontWeight={700} sx={{ color: '#182B49' }}>
-                Section completion
+                Entries found in your CV
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                Counts reflect extracted records before Word formatting. Some categories may not apply to you.
               </Typography>
               <List dense>
-              {sectionSummary.sections.map((s, i) => (
-                <ListItem key={i} disablePadding sx={{ mb: 0.5 }}>
-                  <ListItemIcon sx={{ minWidth: 32 }}>
-                    {s.filled ? <CheckCircleIcon color="success" fontSize="small" /> : <WarningIcon color="warning" fontSize="small" />}
-                  </ListItemIcon>
-                  <ListItemText
-                    primary={s.label}
-                    secondary={s.count !== undefined ? `${s.count} entries` : undefined}
-                    primaryTypographyProps={{ variant: 'body2' }}
-                    secondaryTypographyProps={{ variant: 'caption' }}
-                  />
-                </ListItem>
-              ))}
+                {sectionSummary.sections.map(({ label, count }) => (
+                  <ListItem key={label} disablePadding sx={{ gap: 2 }}>
+                    <ListItemText primary={label} primaryTypographyProps={{ variant: 'body2' }} />
+                    <Typography variant="body2" color={count ? 'text.primary' : 'text.secondary'}
+                      sx={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {count}
+                    </Typography>
+                  </ListItem>
+                ))}
               </List>
             </Paper>
 
@@ -764,6 +766,12 @@ export default function HomePage() {
               <Typography variant="h6" gutterBottom fontWeight={700} sx={{ color: '#182B49' }}>
                 Review summary
               </Typography>
+              {coverage && (
+                <Alert severity="info" sx={{ mb: 2 }}>
+                  The draft retained {coverage.preserved} of {coverage.required} detected bibliography records.
+                  Check your CV for missed entries and confirm their placement.
+                </Alert>
+              )}
               <Stack divider={<Divider flexItem />} spacing={1.75}>
                 <Box>
                   <Typography variant="body2" color="text.secondary">Required</Typography>
@@ -850,33 +858,4 @@ export default function HomePage() {
       )}
     </Container>
   );
-}
-
-function buildSectionSummary(result: ConversionResult) {
-  const s = result.sections;
-  const sections = [
-    { label: 'Section I — Employment History', filled: s.employment.length > 0, count: s.employment.length },
-    { label: 'Section I — Education', filled: s.education.length > 0, count: s.education.length },
-    { label: 'Section II — University Service', filled: s.universityService.length > 0, count: s.universityService.length },
-    { label: 'Section II — Memberships', filled: s.memberships.length > 0, count: s.memberships.length },
-    { label: 'Section II — Awards and Honors', filled: s.awards.length > 0, count: s.awards.length },
-    { label: 'Section II — Research Support', filled: s.grants.length > 0, count: s.grants.length },
-    {
-      label: 'Section II — Student Instructional Activities',
-      filled: (s.studentInstructionalGroups.length + s.studentInstructionalActivities.length + s.teaching.length) > 0,
-      count: s.studentInstructionalGroups.reduce((total, group) => total + group.entries.length, 0) + s.studentInstructionalActivities.length,
-    },
-    { label: 'Section II — External Professional Activities', filled: (s.professionalActivities.length + s.externalProfessionalActivities.length + s.presentations.length + s.invitedPresentations.length) > 0 },
-    { label: 'Section III — Peer-Reviewed Publications', filled: s.peerReviewedJournals.length > 0, count: s.peerReviewedJournals.length },
-    { label: 'Section III — Other Publications', filled: (s.reviewAndInvited.length + s.books.length + s.chapters.length) > 0 },
-  ];
-
-  const autoFilled = sections.filter(s => s.filled).length;
-  const gaps = {
-    required: result.gaps.filter(g => g.severity === 'required').length,
-    recommended: result.gaps.filter(g => g.severity === 'recommended').length,
-    optional: result.gaps.filter(g => g.severity === 'optional').length,
-  };
-
-  return { sections, autoFilled, gaps, reviewNotes: result.reviewNotes?.length ?? 0 };
 }

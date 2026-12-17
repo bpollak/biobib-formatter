@@ -11,6 +11,7 @@ import { put, head, list, get, del, BlobNotFoundError } from '@vercel/blob';
 import { ConversionResult, RichTextParagraph } from '../types';
 import { SLICE_KEYS, SliceKey } from '../pipeline/slices';
 import { PartialResult } from '../pipeline/converter';
+import { SLICE_TIMEOUT_MS, FINALIZE_TIMEOUT_MS, FINAL_RESULT_PROPAGATION_MS } from './deadlines';
 
 // ── Path helpers ─────────────────────────────────────────────────────────────
 
@@ -252,10 +253,6 @@ export interface JobStatus {
    */
   needsFinalizeKick?: boolean;
 }
-
-const SLICE_TIMEOUT_MS = 620_000; // maxDuration of slice + 20s cushion
-const FINALIZE_TIMEOUT_MS = 90_000;
-const FINAL_RESULT_PROPAGATION_MS = 90_000;
 
 export async function computeStatus(jobId: string): Promise<JobStatus | null> {
   const manifest = await readManifest(jobId);

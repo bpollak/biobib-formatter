@@ -354,67 +354,47 @@ function citationRuns(citation: string, richTextParagraphs: RichTextParagraph[])
 }
 
 function richTextRunsForText(text: string, richTextParagraphs: RichTextParagraph[]): TextRun[] {
-  const matched = findRichCitation(text, richTextParagraphs);
-  if (!matched) return [run({ text, size: 20 })];
-  return stripRichSourceNumber(matched.runs).map(sourceRun =>
-    run({
-      text: sourceRun.text,
-      size: 20,
-      subScript: sourceRun.verticalAlign === 'subscript' || undefined,
-      superScript: sourceRun.verticalAlign === 'superscript' || undefined,
-    }),
-  );
-}
-
-function findRichCitation(citation: string, richTextParagraphs: RichTextParagraph[]): RichTextParagraph | undefined {
-  const normalizedCitation = normalizeCitationMatch(stripSourceNumber(citation));
-  if (!normalizedCitation) return undefined;
-
-  let best: { paragraph: RichTextParagraph; score: number } | undefined;
-  for (const paragraph of richTextParagraphs) {
-    const normalizedSource = normalizeCitationMatch(stripSourceNumber(paragraph.text));
-    if (!normalizedSource) continue;
-    let score = 0;
-    if (normalizedSource === normalizedCitation) score = 1;
-    else if (normalizedSource.includes(normalizedCitation) || normalizedCitation.includes(normalizedSource)) score = 0.9;
-    else score = tokenOverlapScore(normalizedCitation, normalizedSource);
-    if (score > (best?.score ?? 0)) best = { paragraph, score };
+  // The structured text owns every character. A formatted paragraph may be
+  // only part of a multi-paragraph record, or carry an old list number.
+  // Transfer vertical alignment only over an exact, unambiguous text span.
+  const compact = text.replace(/\s/g, '');
+  if (!compact) return [run({ text, size: 20 })];
+  let best: { runs: RichTextRun[]; start: number; length: number; prefix: number } | undefined;
+  for (const { runs } of richTextParagraphs) {
+    const source = runs.map(part => part.text).join('');
+    const prefix = source.match(/^\s*\*?(?:\(\d+\)|\d+[.)])\s+/)?.[0] ?? '';
+    const fragment = source.slice(prefix.length).replace(/\s/g, '');
+    if (!fragment || fragment.length <= (best?.length ?? 0)) continue;
+    if (fragment !== compact && fragment.length < 12) continue;
+    const start = compact.indexOf(fragment);
+    if (start < 0 || compact.indexOf(fragment, start + 1) >= 0) continue;
+    best = { runs, start, length: fragment.length, prefix: prefix.replace(/\s/g, '').length };
+    if (fragment === compact) break;
   }
-  return best && best.score >= 0.72 ? best.paragraph : undefined;
-}
+  if (!best) return [run({ text, size: 20 })];
 
-function normalizeCitationMatch(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/^\s*\d+\s*[.)]\s*/, '')
-    .replace(/[“”]/g, '"')
-    .replace(/[‘’]/g, "'")
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function tokenOverlapScore(a: string, b: string): number {
-  const aTokens = new Set(a.split(' ').filter(token => token.length > 2));
-  const bTokens = new Set(b.split(' ').filter(token => token.length > 2));
-  if (aTokens.size === 0 || bTokens.size === 0) return 0;
-  let matches = 0;
-  for (const token of aTokens) {
-    if (bTokens.has(token)) matches += 1;
+  // Both offsets count non-whitespace UTF-16 units. Keep original spacing,
+  // punctuation, annotations and numbering from the structured field.
+  const spans: TextRun[] = [];
+  let position = best.start - best.prefix;
+  const offsets = Array.from(text.matchAll(/\S/g), match => match.index);
+  let plainStart = 0;
+  for (const part of best.runs) {
+    const start = position;
+    position += part.text.replace(/\s/g, '').length;
+    if (!part.verticalAlign || start < best.start || position === start) continue;
+    const from = offsets[start];
+    const offset = offsets[position - 1] + 1;
+    if (from > plainStart) spans.push(run({ text: text.slice(plainStart, from), size: 20 }));
+    spans.push(run({
+      text: text.slice(from, offset), size: 20,
+      subScript: part.verticalAlign === 'subscript' || undefined,
+      superScript: part.verticalAlign === 'superscript' || undefined,
+    }));
+    plainStart = offset;
   }
-  return matches / Math.max(aTokens.size, bTokens.size);
-}
-
-function stripRichSourceNumber(runs: RichTextRun[]): RichTextRun[] {
-  const out = runs.map(item => ({ ...item }));
-  while (out.length > 0) {
-    const updated = out[0].text.replace(/^\s*\d+\s*[.)]\s*/, '');
-    if (updated === out[0].text) break;
-    out[0].text = updated;
-    if (out[0].text) break;
-    out.shift();
-  }
-  return out.filter(item => item.text);
+  if (plainStart < text.length) spans.push(run({ text: text.slice(plainStart), size: 20 }));
+  return spans;
 }
 
 function sentenceCaseAllCaps(value: string): string {

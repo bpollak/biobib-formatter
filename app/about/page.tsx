@@ -11,6 +11,8 @@ import AccordionDetails from '@mui/material/AccordionDetails';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ArticleIcon from '@mui/icons-material/Article';
 import Link from 'next/link';
+import { SLICE_KEYS } from '@/lib/pipeline/slices';
+import { MAX_FILE_SIZE_MB } from '@/lib/constants';
 import { RELEASE_NOTES } from '@/lib/release-notes';
 
 const PAGE_MAX_WIDTH = 1170;
@@ -22,7 +24,7 @@ const PIPELINE_STEPS = [
   },
   {
     title: '2. The CV is split into smaller review tasks',
-    body: 'The app divides the BioBib into 23 review tasks and processes long sections in smaller batches of complete source records. Different tasks look for employment, education, service, grants, teaching, presentations, publications, abstracts, patents, and other BioBib sections.',
+    body: `The app divides the BioBib into ${SLICE_KEYS.length} review tasks and processes long sections in smaller batches of complete source records. Different tasks look for employment, education, service, grants, teaching, presentations, publications, abstracts, patents, and other BioBib sections.`,
   },
   {
     title: '3. UCSD TritonAI reviews each part',
@@ -73,7 +75,7 @@ const SLICE_GROUPS = [
 ];
 
 const OUTPUT_RULES = [
-  'Copies bibliography text from the source records, preserving citation wording and annotations.',
+  'Keeps the full citation text and annotations when applying matching subscript and superscript formatting in Word.',
   'Uses on-prem GLM 5.3 Flash through UCSD TritonAI for all section review work.',
   'Processes long sections in bounded batches and retries missing source records before assembly.',
   'Avoids adding extra publication details unless the CV clearly provides them.',
@@ -95,11 +97,15 @@ const CURRENT_LIMITATIONS = [
 const FAQ_ITEMS = [
   {
     q: 'What file formats are accepted?',
-    a: 'Only .docx files are accepted. The app reads the Word document and converts it to text before filling out the BioBib draft.',
+    a: `Upload a Word document (.docx) up to ${MAX_FILE_SIZE_MB} MB. If you have a PDF or an older .doc file, save it as a .docx in Word first.`,
+  },
+  {
+    q: 'How do the two date settings work?',
+    a: 'Activity history limits most Section II activities to the selected year and later. Teaching and mentoring, employment, education, and the bibliography cover all years. The optional last review date marks new entries without removing older ones.',
   },
   {
     q: 'Why does conversion take a few minutes?',
-    a: 'The app breaks the CV into 23 smaller BioBib parts and reviews several parts at the same time through UCSD TritonAI. This helps large CVs finish more reliably, especially when there are many service records, publications, or presentations.',
+    a: `The app breaks the CV into ${SLICE_KEYS.length} review tasks and reviews several parts at the same time through UCSD TritonAI. Long sections may take more than ten minutes. You can reopen the recovery link to check progress.`,
   },
   {
     q: 'What AI model does it use?',
@@ -115,7 +121,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'What happens if I refresh or close the page?',
-    a: 'After a conversion job starts, the app saves a recovery link in the browser and address bar. Reopening that link resumes progress or returns to the finished draft when the job is complete. Returning to the home page without the recovery link shows a resume-or-dismiss prompt instead of forcing the old job to reopen.',
+    a: 'Use the recovery link in the address bar to check progress or return to the finished draft. You can also resume the saved job from the home page in the same browser. Keep the link private. Anyone with it can access the draft. Dismissing a saved job clears the browser reminder and leaves the link active.',
   },
   {
     q: 'Does the app preserve the uploaded CV?',
@@ -131,7 +137,7 @@ export default function AboutPage() {
   return (
     <Container maxWidth={false} sx={{ maxWidth: PAGE_MAX_WIDTH, py: 6 }}>
       <Box sx={{ mb: 5 }}>
-        <Typography variant="h4" fontWeight={700} sx={{ color: '#182B49' }} gutterBottom>
+        <Typography variant="h4" component="h1" fontWeight={700} sx={{ color: '#182B49' }} gutterBottom>
           Turn a faculty CV into a BioBib
         </Typography>
         <Typography variant="body1" color="text.secondary">
@@ -142,7 +148,7 @@ export default function AboutPage() {
         </Typography>
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 2 }}>
           <Chip label="Word CV input" size="small" />
-          <Chip label="23 review parts" size="small" color="primary" />
+          <Chip label={`${SLICE_KEYS.length} review tasks`} size="small" color="primary" />
           <Chip label="TritonAI review" size="small" />
           <Chip label="Progress tracking" size="small" />
           <Chip label="Word BioBib output" size="small" color="success" />
@@ -152,15 +158,15 @@ export default function AboutPage() {
       <Divider sx={{ mb: 5 }} />
 
       <Box sx={{ mb: 5 }}>
-        <Typography variant="h5" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
+        <Typography variant="h5" component="h2" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
           Latest Update
         </Typography>
         <Box sx={{ mb: 2.5, pl: 2, borderLeft: '3px solid #C69214' }}>
-          <Typography variant="body1" fontWeight={700} sx={{ mb: 0.5 }}>
+          <Typography variant="body1" component="h3" fontWeight={700} sx={{ mb: 0.5 }}>
             {RELEASE_NOTES[0].title}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Released {RELEASE_NOTES[0].releasedAt}
+            <time dateTime={RELEASE_NOTES[0].releasedAtIso}>{RELEASE_NOTES[0].releasedAt}</time>
           </Typography>
           <Box component="ul" sx={{ pl: 3, mt: 1.25, mb: 0 }}>
             {RELEASE_NOTES[0].changes.map((change) => (
@@ -183,12 +189,12 @@ export default function AboutPage() {
       <Divider sx={{ mb: 5 }} />
 
       <Box sx={{ mb: 5 }}>
-        <Typography variant="h5" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
+        <Typography variant="h5" component="h2" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
           What Happens During Conversion
         </Typography>
         {PIPELINE_STEPS.map((step) => (
           <Box key={step.title} sx={{ mb: 2.5, pl: 2, borderLeft: '3px solid #00629B' }}>
-            <Typography variant="body1" fontWeight={700} sx={{ mb: 0.5 }}>
+            <Typography variant="body1" component="h3" fontWeight={700} sx={{ mb: 0.5 }}>
               {step.title}
             </Typography>
             <Typography variant="body2" color="text.secondary">
@@ -201,14 +207,14 @@ export default function AboutPage() {
       <Divider sx={{ mb: 5 }} />
 
       <Box sx={{ mb: 5 }}>
-        <Typography variant="h5" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
+        <Typography variant="h5" component="h2" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
           What the App Looks For
         </Typography>
         {SLICE_GROUPS.map((group) => (
           <Box key={group.label} sx={{ mb: 3 }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.25 }}>
               <ArticleIcon sx={{ color: '#00629B' }} />
-              <Typography variant="h6" fontWeight={600} sx={{ color: '#182B49' }}>
+              <Typography variant="h6" component="h3" fontWeight={600} sx={{ color: '#182B49' }}>
                 {group.label}
               </Typography>
             </Box>
@@ -226,7 +232,7 @@ export default function AboutPage() {
       <Divider sx={{ mb: 5 }} />
 
       <Box sx={{ mb: 5 }}>
-        <Typography variant="h5" fontWeight={600} sx={{ color: '#182B49', mb: 2 }}>
+        <Typography variant="h5" component="h2" fontWeight={600} sx={{ color: '#182B49', mb: 2 }}>
           What the Draft Does
         </Typography>
         <Box component="ul" sx={{ pl: 3, mt: 0 }}>
@@ -241,7 +247,7 @@ export default function AboutPage() {
       <Divider sx={{ mb: 5 }} />
 
       <Box sx={{ mb: 5 }}>
-        <Typography variant="h5" fontWeight={600} sx={{ color: '#182B49', mb: 2 }}>
+        <Typography variant="h5" component="h2" fontWeight={600} sx={{ color: '#182B49', mb: 2 }}>
           What Still Needs Review
         </Typography>
         <Box component="ul" sx={{ pl: 3, mt: 0 }}>
@@ -256,7 +262,7 @@ export default function AboutPage() {
       <Divider sx={{ mb: 5 }} />
 
       <Box sx={{ mb: 5 }}>
-        <Typography variant="h5" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
+        <Typography variant="h5" component="h2" fontWeight={600} sx={{ color: '#182B49', mb: 3 }}>
           Frequently Asked Questions
         </Typography>
         {FAQ_ITEMS.map((item) => (
@@ -279,7 +285,7 @@ export default function AboutPage() {
       <Divider sx={{ mb: 4 }} />
 
       <Box>
-        <Typography variant="h6" fontWeight={600} sx={{ color: '#182B49', mb: 1.5 }}>
+        <Typography variant="h6" component="h2" fontWeight={600} sx={{ color: '#182B49', mb: 1.5 }}>
           Official References
         </Typography>
         <Typography variant="body2" sx={{ mb: 0.75 }}>

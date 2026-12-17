@@ -11,6 +11,28 @@ export interface ReleaseNote {
  */
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    releasedAt: 'December 16, 2026, 5:18 PM PST',
+    releasedAtIso: '2026-12-16T17:18:00-08:00',
+    title: 'More reliable citations in Word',
+    changes: [
+      'Allow longer sections more time to finish when the on-premises model is busy.',
+      'Keep full thesis titles, citation annotations, and links when part of an entry has scientific formatting.',
+      'Preserve distinct abstracts from the same meeting even when they share authors and wording.',
+      'Prevent repeated entry numbers when reprocessing a draft with new-since-review markers.',
+    ],
+  },
+  {
+    releasedAt: 'December 16, 2026, 4:36 PM PST',
+    releasedAtIso: '2026-12-16T16:36:00-08:00',
+    title: 'Clearer draft summaries and review guidance',
+    changes: [
+      'See counts for teaching, mentoring, conference proceedings, abstracts, and other records that earlier summaries missed.',
+      'Compare the number of bibliography records detected and retained when that information is available.',
+      'Identify partial drafts at a glance and see which categories have entries without treating every empty category as a warning.',
+      'Check the Word file size limit, how each date setting works, and who can access a draft through its recovery link.',
+    ],
+  },
+  {
     releasedAt: 'September 24, 2026, 5:45 PM PDT',
     releasedAtIso: '2026-09-24T17:45:00-07:00',
     title: 'Source-Verified GLM Extraction',

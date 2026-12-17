@@ -38,7 +38,9 @@ npm run test:release:live
 The live gate automatically:
 
 1. Sends each source CV through the deployed application.
-2. Verifies all extraction slices, status responses, and generated DOCX files.
+2. Checks every expected task individually, even when the overall job reports
+   completion. Confirms fresh extraction on the first pass and embedded
+   reprocessing on the second.
 3. Applies the documented semantic acceptance profile to the first output.
 4. Uploads that generated output again.
 5. Verifies that every structured section, completion gap, and placement note is
@@ -51,7 +53,12 @@ The semantic profiles cover the previously documented honors and honorific
 appointments, distinct visiting-professor years, refereed-proceedings placement,
 abstract/presentation deduplication, full presentation dates, and removal of
 inherited abstract numbering. Source-based checks also require every DOI and
-PMID in each original CV to survive in the bibliography. The Nieh profile checks
+PMID in each original CV to survive in both the structured bibliography and the
+rendered Section III of each Word document. Identifiers found only in the
+review appendix do not count. Each structured citation must also match a
+distinct numbered paragraph in Section III in full on each pass. This catches
+lost annotations, swapped abstracts, and repeated list numbers even for
+records without identifiers. The Nieh profile checks
 each numbered conference citation separately and verifies that the two protocol
 papers appear exactly once. The Continetti profile checks journal placement for
 meeting-associated Faraday articles.

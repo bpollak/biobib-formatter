@@ -2,7 +2,7 @@
  * POST /api/slice/[jobId]/[sliceKey]  (internal)
  *
  * Runs ONE AI slice for a job. Lives in its own Vercel function
- * invocation with a fresh 600s budget on Vercel Pro. Writes its result (or terminal
+ * invocation with a fresh 800s budget on Vercel Pro. Writes its result (or terminal
  * error) to Vercel Blob, then triggers /api/finalize if it appears to
  * be the last slice to complete.
  */
@@ -21,9 +21,10 @@ import {
 } from '@/lib/jobs/store';
 import { head, BlobNotFoundError } from '@vercel/blob';
 
-export const maxDuration = 600;
+export const maxDuration = 800;
 
-const LITELLM_TIMEOUT_MS = 570_000;
+// Reserve time to persist the outcome and dispatch finalization.
+const LITELLM_TIMEOUT_MS = (maxDuration - 30) * 1000;
 
 export async function POST(
   req: NextRequest,
